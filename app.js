@@ -232,6 +232,17 @@
   var layerCanvas = document.createElement('canvas');
   var layerCtx = layerCanvas.getContext('2d');
   var audioCtx = null;
+  var refVideoAudioSource = null;
+
+  function ensureAudioContext() {
+    var AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) return null;
+    if (!audioCtx) audioCtx = new AudioCtor();
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(function () {});
+    }
+    return audioCtx;
+  }
 
   function saveState() {
     try {
@@ -253,17 +264,15 @@
     return String(mins).padStart(2, '0') + ':' + String(whole).padStart(2, '0') + '.' + tenths;
   }
 
-  function playPopSound(side) {
-    if (!state.config.sfxEnabled || state.isExporting) return;
+  function playPopSound(side, targetNode) {
+    if (!targetNode && (!state.config.sfxEnabled || state.isExporting)) return;
     try {
-      var AudioCtor = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtor) return;
-      if (!audioCtx) audioCtx = new AudioCtor();
-      if (audioCtx.state === 'suspended') audioCtx.resume();
+      var ac = ensureAudioContext();
+      if (!ac) return;
 
-      var now = audioCtx.currentTime;
-      var osc = audioCtx.createOscillator();
-      var gain = audioCtx.createGain();
+      var now = ac.currentTime;
+      var osc = ac.createOscillator();
+      var gain = ac.createGain();
 
       osc.type = 'sine';
       if (side === 'outgoing') {
@@ -279,7 +288,7 @@
       gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
 
       osc.connect(gain);
-      gain.connect(audioCtx.destination);
+      gain.connect(targetNode || ac.destination);
       osc.start(now);
       osc.stop(now + 0.065);
     } catch (err) {
@@ -287,20 +296,18 @@
     }
   }
 
-  function playKeyTick(isDelete) {
-    if (!state.config.sfxEnabled || state.isExporting) return;
+  function playKeyTick(isDelete, targetNode) {
+    if (!targetNode && (!state.config.sfxEnabled || state.isExporting)) return;
     var nowMs = performance.now();
     if (nowMs - state.lastKeyTickMs < 35) return;
     state.lastKeyTickMs = nowMs;
     try {
-      var AudioCtor = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtor) return;
-      if (!audioCtx) audioCtx = new AudioCtor();
-      if (audioCtx.state === 'suspended') audioCtx.resume();
+      var ac = ensureAudioContext();
+      if (!ac) return;
 
-      var now = audioCtx.currentTime;
-      var osc = audioCtx.createOscillator();
-      var gain = audioCtx.createGain();
+      var now = ac.currentTime;
+      var osc = ac.createOscillator();
+      var gain = ac.createGain();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(isDelete ? 480 : 720, now);
       osc.frequency.exponentialRampToValueAtTime(isDelete ? 300 : 520, now + 0.012);
@@ -310,7 +317,7 @@
       gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.014);
 
       osc.connect(gain);
-      gain.connect(audioCtx.destination);
+      gain.connect(targetNode || ac.destination);
       osc.start(now);
       osc.stop(now + 0.016);
     } catch (err) {
@@ -1329,8 +1336,8 @@
     }
   });
 
-  // WebM Video Export via MediaRecorder
-  els.exportWebmBtn.addEventListener('click', function () {
+  // WebM Video + Audio Export via MediaRecorder
+  els.exportWebmBtn.addEventListener('click', async function () {
     if (state.isExporting) return;
     if (typeof MediaRecorder === 'undefined' || typeof els.previewCanvas.captureStream !== 'function') {
       alert('WebM MediaRecorder is not supported in this browser. Please use PNG Sequence (.zip).');
@@ -1340,11 +1347,36 @@
     setPlaying(false);
     state.exportCancelled = false;
 
-    var candidates = [
-      'video/webm;codecs=vp9',
-      'video/webm;codecs=vp8',
-      'video/webm'
-    ];
+    var fps = state.config.fps;
+    var dur = state.compiled.totalDuration;
+    var burnVideo = state.hasVideo && els.burnVideoToggle.checked;
+    var includeSfx = !!state.config.sfxEnabled;
+    var wantAudio = includeSfx || burnVideo;
+
+    // Create/resume AudioContext synchronously inside user gesture before any await
+    var ac = null;
+    var resumePromise = Promise.resolve();
+    if (wantAudio) {
+      ac = ensureAudioContext();
+      if (ac && ac.state === 'suspended') {
+        resumePromise = ac.resume().catch(function () {});
+      }
+    }
+    var includeAudio = !!(wantAudio && ac && typeof ac.createMediaStreamDestination === 'function');
+
+    var candidates = includeAudio
+      ? [
+          'video/webm;codecs=vp9,opus',
+          'video/webm;codecs=vp8,opus',
+          'video/webm;codecs=vp9',
+          'video/webm;codecs=vp8',
+          'video/webm'
+        ]
+      : [
+          'video/webm;codecs=vp9',
+          'video/webm;codecs=vp8',
+          'video/webm'
+        ];
     var mimeType = '';
     for (var m = 0; m < candidates.length; m++) {
       if (MediaRecorder.isTypeSupported(candidates[m])) {
@@ -1357,67 +1389,210 @@
       return;
     }
 
-    var fps = state.config.fps;
-    var dur = state.compiled.totalDuration;
-    var burnVideo = state.hasVideo && els.burnVideoToggle.checked;
-
     var exportCfg = Object.assign({}, state.config, {
       showGuides: false,
       bgMode: burnVideo ? 'video' : state.config.bgMode
     });
 
-    setExportUI(true, 0, 'Recording WebM...');
+    setExportUI(true, 0, 'Preparing WebM...');
 
-    var stream = els.previewCanvas.captureStream(fps);
-    var chunks = [];
-    var recorder = new MediaRecorder(stream, {
-      mimeType: mimeType,
-      videoBitsPerSecond: 16000000
-    });
+    var prevVideoMuted = els.refVideo.muted;
+    var exportAudioDest = null;
+    var keepAliveOsc = null;
+    var keepAliveGain = null;
+    var videoAudioConnected = false;
+    var canvasStream = null;
+    var cleanedUp = false;
 
-    recorder.ondataavailable = function (ev) {
-      if (ev.data && ev.data.size > 0) {
-        chunks.push(ev.data);
-      }
-    };
-
-    recorder.onstop = function () {
+    function cleanupExportAudioAndStreams() {
+      if (cleanedUp) return;
+      cleanedUp = true;
       if (state.hasVideo && !els.refVideo.paused) {
         els.refVideo.pause();
       }
-      if (!state.exportCancelled && chunks.length > 0) {
-        var outBlob = new Blob(chunks, { type: mimeType });
-        triggerDownload(outBlob, 'imessage-overlay.webm');
+      if (burnVideo) {
+        els.refVideo.muted = prevVideoMuted;
       }
-      setExportUI(false, 0, '');
-      drawCurrentFrame();
-    };
-
-    if (burnVideo) {
-      syncVideoToTime(0, true);
+      if (videoAudioConnected && refVideoAudioSource && exportAudioDest) {
+        try {
+          refVideoAudioSource.disconnect(exportAudioDest);
+        } catch (err) {
+          // Ignore disconnect errors
+        }
+        videoAudioConnected = false;
+      }
+      if (keepAliveOsc) {
+        try {
+          keepAliveOsc.stop();
+          keepAliveOsc.disconnect();
+        } catch (err) {
+          // Ignore oscillator cleanup errors
+        }
+        keepAliveOsc = null;
+      }
+      if (keepAliveGain) {
+        try {
+          keepAliveGain.disconnect();
+        } catch (err) {
+          // Ignore gain cleanup errors
+        }
+        keepAliveGain = null;
+      }
+      if (exportAudioDest && exportAudioDest.stream) {
+        exportAudioDest.stream.getAudioTracks().forEach(function (track) {
+          track.stop();
+        });
+      }
+      if (canvasStream) {
+        canvasStream.getTracks().forEach(function (track) {
+          track.stop();
+        });
+      }
     }
 
-    recorder.start(100);
-    var startTs = performance.now();
+    try {
+      await resumePromise;
 
-    function recStep(now) {
+      if (includeAudio) {
+        exportAudioDest = ac.createMediaStreamDestination();
+
+        // Keep continuous silent audio frames flowing so MediaRecorder stays synced
+        keepAliveOsc = ac.createOscillator();
+        keepAliveGain = ac.createGain();
+        keepAliveGain.gain.value = 0;
+        keepAliveOsc.connect(keepAliveGain);
+        keepAliveGain.connect(exportAudioDest);
+        keepAliveOsc.start();
+
+        if (burnVideo) {
+          try {
+            if (!refVideoAudioSource) {
+              refVideoAudioSource = ac.createMediaElementSource(els.refVideo);
+            }
+            refVideoAudioSource.connect(exportAudioDest);
+            videoAudioConnected = true;
+            els.refVideo.muted = false;
+          } catch (err) {
+            // Video may lack an audio track or block MediaElementSource; continue with SFX/video
+          }
+        }
+      }
+
+      var videoOffset = Number(state.config.videoOffset) || 0;
+      if (burnVideo) {
+        await seekVideoAsync(els.refVideo, Math.max(0, videoOffset));
+      }
+
       if (state.exportCancelled) {
-        if (recorder.state !== 'inactive') recorder.stop();
+        cleanupExportAudioAndStreams();
+        setExportUI(false, 0, '');
+        drawCurrentFrame();
         return;
       }
-      var elapsed = (now - startTs) / 1000;
-      var t = Math.min(dur, elapsed);
-      window.MessageRenderer.renderFrame(ctx, layerCtx, t, exportCfg, state.compiled, els.refVideo);
-      setExportUI(true, (t / dur) * 100, 'Recording ' + formatTime(t) + ' / ' + formatTime(dur));
 
-      if (elapsed >= dur) {
-        if (recorder.state !== 'inactive') recorder.stop();
-      } else {
-        requestAnimationFrame(recStep);
+      canvasStream = els.previewCanvas.captureStream(fps);
+      var combinedTracks = canvasStream.getVideoTracks();
+      if (exportAudioDest && exportAudioDest.stream) {
+        combinedTracks = combinedTracks.concat(exportAudioDest.stream.getAudioTracks());
       }
-    }
+      var stream = new MediaStream(combinedTracks);
 
-    requestAnimationFrame(recStep);
+      var recorderOpts = {
+        mimeType: mimeType,
+        videoBitsPerSecond: 16000000
+      };
+      if (includeAudio) {
+        recorderOpts.audioBitsPerSecond = 128000;
+      }
+
+      var chunks = [];
+      var recorder = new MediaRecorder(stream, recorderOpts);
+
+      recorder.ondataavailable = function (ev) {
+        if (ev.data && ev.data.size > 0) {
+          chunks.push(ev.data);
+        }
+      };
+
+      recorder.onstop = function () {
+        cleanupExportAudioAndStreams();
+        if (!state.exportCancelled && chunks.length > 0) {
+          var outBlob = new Blob(chunks, { type: mimeType });
+          triggerDownload(outBlob, 'imessage-overlay.webm');
+        }
+        setExportUI(false, 0, '');
+        drawCurrentFrame();
+      };
+
+      recorder.onerror = function () {
+        cleanupExportAudioAndStreams();
+        setExportUI(false, 0, '');
+        drawCurrentFrame();
+      };
+
+      window.MessageRenderer.renderFrame(ctx, layerCtx, 0, exportCfg, state.compiled, els.refVideo);
+
+      var videoStarted = false;
+      if (burnVideo && videoOffset >= 0) {
+        els.refVideo.play().catch(function () {});
+        videoStarted = true;
+      }
+
+      var exportFiredAudioIds = {};
+      var exportLastDraftText = '';
+      state.lastKeyTickMs = 0;
+
+      setExportUI(true, 0, 'Recording WebM...');
+      recorder.start(100);
+      var startTs = performance.now();
+
+      function recStep(now) {
+        if (state.exportCancelled) {
+          if (recorder.state !== 'inactive') recorder.stop();
+          return;
+        }
+        var elapsed = (now - startTs) / 1000;
+        var t = Math.min(dur, elapsed);
+
+        if (burnVideo && !videoStarted && t + videoOffset >= 0) {
+          els.refVideo.play().catch(function () {});
+          videoStarted = true;
+        }
+
+        if (includeSfx && exportAudioDest) {
+          var entries = state.compiled.entries;
+          for (var i = 0; i < entries.length; i++) {
+            var ent = entries[i];
+            if (ent.type === 'message' && !exportFiredAudioIds[ent.id] && t >= ent.appearAt) {
+              exportFiredAudioIds[ent.id] = true;
+              playPopSound(ent.side, exportAudioDest);
+            }
+          }
+
+          var inState = window.MessageRenderer.evaluateInputState(state.compiled, t, exportCfg);
+          if (inState.isActiveTyping && inState.text !== exportLastDraftText) {
+            playKeyTick(inState.text.length < exportLastDraftText.length, exportAudioDest);
+          }
+          exportLastDraftText = inState.text;
+        }
+
+        window.MessageRenderer.renderFrame(ctx, layerCtx, t, exportCfg, state.compiled, els.refVideo);
+        setExportUI(true, (t / dur) * 100, 'Recording ' + formatTime(t) + ' / ' + formatTime(dur));
+
+        if (elapsed >= dur) {
+          if (recorder.state !== 'inactive') recorder.stop();
+        } else {
+          requestAnimationFrame(recStep);
+        }
+      }
+
+      requestAnimationFrame(recStep);
+    } catch (err) {
+      cleanupExportAudioAndStreams();
+      setExportUI(false, 0, '');
+      drawCurrentFrame();
+      alert('WebM export failed: ' + (err && err.message ? err.message : err));
+    }
   });
 
   // Init
