@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>iMessage Overlay Studio</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Toolbar -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="brand-dot"></span>
+        <h1>iMessage Overlay Studio</h1>
+      </div>
+
+      <div class="topbar-controls">
+        <label class="ctrl-group">
+          <span>Resolution</span>
+          <select id="resolutionSelect">
+            <option value="1920x1080">1920×1080 (16:9 HD)</option>
+            <option value="3840x2160">3840×2160 (4K UHD)</option>
+            <option value="1080x1920">1080×1920 (9:16 Vertical)</option>
+            <option value="800x1000">800×1000 (Overlay Box)</option>
+          </select>
+        </label>
+
+        <label class="ctrl-group">
+          <span>FPS</span>
+          <select id="fpsSelect">
+            <option value="24">24 fps</option>
+            <option value="25">25 fps</option>
+            <option value="30" selected>30 fps</option>
+            <option value="60">60 fps</option>
+          </select>
+        </label>
+
+        <div class="ctrl-group">
+          <span>Background</span>
+          <div class="pill-group" id="bgModeGroup">
+            <button type="button" class="pill-btn active" data-bg="transparent">Transparent</button>
+            <button type="button" class="pill-btn" data-bg="green">Green</button>
+            <button type="button" class="pill-btn" data-bg="blue">Blue</button>
+            <button type="button" class="pill-btn" data-bg="black">Black</button>
+          </div>
+        </div>
+
+        <div class="ctrl-divider"></div>
+
+        <div class="ctrl-group video-group">
+          <input type="file" id="videoFileInput" accept="video/*" hidden>
+          <button type="button" id="loadVideoBtn" class="btn btn-secondary btn-sm">Load Shot Video</button>
+          <button type="button" id="clearVideoBtn" class="btn btn-ghost btn-sm" hidden>Clear</button>
+          <label class="inline-num" title="Shift video time relative to overlay start (seconds)">
+            <span>Offset</span>
+            <input type="number" id="videoOffsetInput" step="0.1" value="0">
+            <span>s</span>
+          </label>
+        </div>
+
+        <div class="ctrl-divider"></div>
+
+        <div class="ctrl-group">
+          <button type="button" id="saveJsonBtn" class="btn btn-secondary btn-sm">Save JSON</button>
+          <input type="file" id="loadJsonInput" accept=".json,application/json" hidden>
+          <button type="button" id="loadJsonBtn" class="btn btn-secondary btn-sm">Load JSON</button>
+          <button type="button" id="resetDemoBtn" class="btn btn-ghost btn-sm">Reset Demo</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Workspace -->
+    <main class="workspace">
+      <!-- Left Panel: Conversation Script -->
+      <aside class="panel panel-left">
+        <div class="panel-header">
+          <h2>Conversation Script</h2>
+          <span class="badge" id="totalDurationBadge">00:00.0</span>
+        </div>
+
+        <div class="quick-add-bar">
+          <button type="button" id="addIncomingBtn" class="btn btn-incoming">+ Incoming</button>
+          <button type="button" id="addOutgoingBtn" class="btn btn-outgoing">+ Outgoing</button>
+          <button type="button" id="addTypingBtn" class="btn btn-secondary">+ Writing...</button>
+          <button type="button" id="addClearBtn" class="btn btn-secondary">+ Clear Chat</button>
+          <button type="button" id="addInputBtn" class="btn btn-input-field span-2">+ Input Field (Draft / Delete / Send)</button>
+        </div>
+
+        <div id="scriptList" class="script-list"></div>
+      </aside>
+
+      <!-- Center Panel: Live Stage & Transport -->
+      <section class="panel-center">
+        <div class="stage-container" id="stageContainer">
+          <div class="stage-viewport checkerboard" id="stageViewport">
+            <video id="refVideo" playsinline muted></video>
+            <canvas id="previewCanvas"></canvas>
+          </div>
+        </div>
+
+        <div class="transport-bar">
+          <div class="transport-buttons">
+            <button type="button" id="playPauseBtn" class="btn btn-primary">Play</button>
+            <button type="button" id="restartBtn" class="btn btn-secondary">Restart</button>
+          </div>
+
+          <input type="range" id="scrubSlider" min="0" max="10" step="0.01" value="0" class="scrub-slider">
+
+          <div class="timecode" id="timecodeDisplay">00:00.0 / 00:00.0</div>
+
+          <div class="transport-toggles">
+            <label class="toggle-chip">
+              <input type="checkbox" id="loopToggle" checked>
+              <span>Loop</span>
+            </label>
+            <label class="toggle-chip" title="Preview subtle iMessage pop sound when messages appear">
+              <input type="checkbox" id="sfxToggle" checked>
+              <span>Pop SFX</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="guideToggle" checked>
+              <span>Guide Box</span>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Panel: Style & Export -->
+      <aside class="panel panel-right">
+        <div class="panel-scroll">
+          <section class="inspector-section">
+            <h3>Appearance</h3>
+
+            <label class="field-row">
+              <span>Theme</span>
+              <select id="themeSelect">
+                <option value="light">iMessage Light</option>
+                <option value="dark">iMessage Dark</option>
+                <option value="custom">Custom Colors</option>
+              </select>
+            </label>
+
+            <div class="color-row" id="customColorsRow">
+              <label class="color-field">
+                <span>Outgoing</span>
+                <input type="color" id="outgoingColorInput" value="#007AFF">
+              </label>
+              <label class="color-field">
+                <span>Incoming</span>
+                <input type="color" id="incomingColorInput" value="#E9E9EB">
+              </label>
+              <label class="color-field">
+                <span>Out Text</span>
+                <input type="color" id="outgoingTextColorInput" value="#FFFFFF">
+              </label>
+              <label class="color-field">
+                <span>In Text</span>
+                <input type="color" id="incomingTextColorInput" value="#111111">
+              </label>
+            </div>
+
+            <label class="slider-row">
+              <div class="slider-head">
+                <span>Bubble Opacity</span>
+                <span id="opacityVal">96%</span>
+              </div>
+              <input type="range" id="opacitySlider" min="0.5" max="1" step="0.01" value="0.96">
+            </label>
+
+            <div class="checkbox-pair">
+              <label class="toggle-chip">
+                <input type="checkbox" id="shadowToggle" checked>
+                <span>Drop Shadow</span>
+              </label>
+              <label class="toggle-chip">
+                <input type="checkbox" id="tailsToggle" checked>
+                <span>Bubble Tails</span>
+              </label>
+            </div>
+
+            <label class="field-row">
+              <span>Input Field</span>
+              <select id="inputFieldModeSelect">
+                <option value="always">Always Visible</option>
+                <option value="auto">Auto (While Drafting)</option>
+                <option value="hidden">Hidden</option>
+              </select>
+            </label>
+
+            <label class="field-row">
+              <span>Placeholder</span>
+              <input type="text" id="inputPlaceholderInput" value="iMessage" placeholder="iMessage">
+            </label>
+          </section>
+
+          <section class="inspector-section">
+            <h3>Layout &amp; Motion</h3>
+
+            <label class="slider-row">
+              <div class="slider-head">
+                <span>UI Scale</span>
+                <span id="scaleVal">1.15×</span>
+              </div>
+              <input type="range" id="scaleSlider" min="0.5" max="2.5" step="0.05" value="1.15">
+            </label>
+
+            <label class="slider-row">
+              <div class="slider-head">
+                <span>Column Width</span>
+                <span id="boxWidthVal">460 px</span>
+              </div>
+              <input type="range" id="boxWidthSlider" min="260" max="900" step="10" value="460">
+            </label>
+
+            <label class="slider-row">
+              <div class="slider-head">
+                <span>Max Height</span>
+                <span id="boxHeightVal">720 px</span>
+              </div>
+              <input type="range" id="boxHeightSlider" min="240" max="1600" step="10" value="720">
+            </label>
+
+            <label class="slider-row">
+              <div class="slider-head">
+                <span>Top Fade Mask</span>
+                <span id="topFadeVal">90 px</span>
+              </div>
+              <input type="range" id="topFadeSlider" min="0" max="260" step="5" value="90">
+            </label>
+
+            <label class="slider-row">
+              <div class="slider-head">
+                <span>Pop Speed</span>
+                <span id="animDurVal">0.26 s</span>
+              </div>
+              <input type="range" id="animDurSlider" min="0.12" max="0.60" step="0.02" value="0.26">
+            </label>
+
+            <label class="slider-row">
+              <div class="slider-head">
+                <span>End Hold</span>
+                <span id="tailHoldVal">2.0 s</span>
+              </div>
+              <input type="range" id="tailHoldSlider" min="0.5" max="8.0" step="0.5" value="2.0">
+            </label>
+
+            <div class="pos-readout">
+              <span>Anchor: <strong id="posReadout">72% , 85%</strong></span>
+              <button type="button" id="resetPosBtn" class="btn btn-ghost btn-xs">Reset Pos</button>
+            </div>
+          </section>
+
+          <section class="inspector-section export-section">
+            <h3>Export Overlay</h3>
+
+            <label class="toggle-chip burn-video-row">
+              <input type="checkbox" id="burnVideoToggle" disabled>
+              <span>Include reference video in export</span>
+            </label>
+
+            <button type="button" id="exportPngBtn" class="btn btn-primary btn-block">
+              Export PNG Sequence (.zip)
+            </button>
+            <div class="export-meta" id="frameEstimateText">~300 frames • Lossless alpha</div>
+
+            <button type="button" id="exportWebmBtn" class="btn btn-secondary btn-block">
+              Export WebM Video
+            </button>
+
+            <div id="exportProgressBox" class="export-progress" hidden>
+              <div class="progress-track">
+                <div class="progress-fill" id="exportProgressFill"></div>
+              </div>
+              <div class="progress-footer">
+                <span id="exportStatusText">Preparing...</span>
+                <button type="button" id="cancelExportBtn" class="btn btn-danger btn-xs">Cancel</button>
+              </div>
+            </div>
+
+            <p class="export-tip">
+              Import the PNG sequence into DaVinci Resolve, After Effects, or Premiere as an image sequence for crisp alpha transparency—or use Green Screen + WebM in CapCut.
+            </p>
+          </section>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="zip.js"></script>
+  <script src="renderer.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
