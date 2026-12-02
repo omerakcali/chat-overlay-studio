@@ -234,11 +234,18 @@
   var layerCtx = layerCanvas.getContext('2d');
   var audioCtx = null;
   var refVideoAudioSource = null;
+  var activeWebmExport = null;
 
   function ensureAudioContext() {
     var AudioCtor = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtor) return null;
-    if (!audioCtx) audioCtx = new AudioCtor();
+    if (!audioCtx) {
+      try {
+        audioCtx = new AudioCtor({ sampleRate: 48000 });
+      } catch (err) {
+        audioCtx = new AudioCtor();
+      }
+    }
     if (audioCtx.state === 'suspended') {
       audioCtx.resume().catch(function () {});
     }
@@ -1401,6 +1408,7 @@
     var exportAudioDest = null;
     var keepAliveOsc = null;
     var keepAliveGain = null;
+    var keepAlivePullGain = null;
     var videoAudioConnected = false;
     var canvasStream = null;
     var cleanedUp = false;
@@ -1408,6 +1416,7 @@
     function cleanupExportAudioAndStreams() {
       if (cleanedUp) return;
       cleanedUp = true;
+      activeWebmExport = null;
       if (state.hasVideo && !els.refVideo.paused) {
         els.refVideo.pause();
       }
@@ -1439,6 +1448,14 @@
         }
         keepAliveGain = null;
       }
+      if (keepAlivePullGain) {
+        try {
+          keepAlivePullGain.disconnect();
+        } catch (err) {
+          // Ignore pull gain cleanup errors
+        }
+        keepAlivePullGain = null;
+      }
       if (exportAudioDest && exportAudioDest.stream) {
         exportAudioDest.stream.getAudioTracks().forEach(function (track) {
           track.stop();
@@ -1457,12 +1474,19 @@
       if (includeAudio) {
         exportAudioDest = ac.createMediaStreamDestination();
 
-        // Keep continuous silent audio frames flowing so MediaRecorder stays synced
+        // Keep continuous non-zero (-100 dB) audio flowing and pull the graph via ac.destination
         keepAliveOsc = ac.createOscillator();
+        keepAliveOsc.frequency.value = 20;
         keepAliveGain = ac.createGain();
-        keepAliveGain.gain.value = 0;
+        keepAliveGain.gain.value = 0.00001;
         keepAliveOsc.connect(keepAliveGain);
         keepAliveGain.connect(exportAudioDest);
+
+        keepAlivePullGain = ac.createGain();
+        keepAlivePullGain.gain.value = 0;
+        keepAliveOsc.connect(keepAlivePullGain);
+        keepAlivePullGain.connect(ac.destination);
+
         keepAliveOsc.start();
 
         if (burnVideo) {
@@ -1476,6 +1500,12 @@
           } catch (err) {
             // Video may lack an audio track or block MediaElementSource; continue with SFX/video
           }
+        }
+
+        // Allow audio destination stream to produce initial quanta before MediaRecorder starts
+        await new Promise(function (r) { setTimeout(r, 60); });
+        if (ac.state !== 'running') {
+          await ac.resume().catch(function () {});
         }
       }
 
@@ -1509,6 +1539,24 @@
       var chunks = [];
       var recorder = new MediaRecorder(stream, recorderOpts);
 
+      activeWebmExport = {
+        stream: stream,
+        canvasStream: canvasStream,
+        exportAudioDest: exportAudioDest,
+        keepAliveOsc: keepAliveOsc,
+        keepAliveGain: keepAliveGain,
+        keepAlivePullGain: keepAlivePullGain,
+        recorder: recorder
+      };
+
+      console.info('[WebM Export]', {
+        mimeType: recorder.mimeType || mimeType,
+        sampleRate: ac ? ac.sampleRate : null,
+        audioState: ac ? ac.state : null,
+        audioTracks: stream.getAudioTracks().length,
+        videoTracks: stream.getVideoTracks().length
+      });
+
       recorder.ondataavailable = function (ev) {
         if (ev.data && ev.data.size > 0) {
           chunks.push(ev.data);
@@ -1518,7 +1566,7 @@
       recorder.onstop = function () {
         cleanupExportAudioAndStreams();
         if (!state.exportCancelled && chunks.length > 0) {
-          var outBlob = new Blob(chunks, { type: mimeType });
+          var outBlob = new Blob(chunks, { type: recorder.mimeType || mimeType });
           triggerDownload(outBlob, 'imessage-overlay.webm');
         }
         setExportUI(false, 0, '');
@@ -1544,7 +1592,7 @@
       state.lastKeyTickMs = 0;
 
       setExportUI(true, 0, 'Recording WebM...');
-      recorder.start(100);
+      recorder.start(1000);
       var startTs = performance.now();
 
       function recStep(now) {
