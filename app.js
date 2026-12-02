@@ -157,6 +157,7 @@
 
   // DOM Elements
   var els = {
+    lastUpdatedBadge: document.getElementById('lastUpdatedBadge'),
     resolutionSelect: document.getElementById('resolutionSelect'),
     fpsSelect: document.getElementById('fpsSelect'),
     bgModeGroup: document.getElementById('bgModeGroup'),
@@ -1595,12 +1596,31 @@
     }
   });
 
+  function updateLastModifiedBadge() {
+    if (!els.lastUpdatedBadge) return;
+    var parsed = document.lastModified ? new Date(document.lastModified) : null;
+    if (parsed && !isNaN(parsed.getTime())) {
+      var formatted = parsed.toLocaleString(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+      els.lastUpdatedBadge.textContent = 'Updated ' + formatted;
+      els.lastUpdatedBadge.title = 'Last updated: ' + parsed.toLocaleString();
+    } else {
+      els.lastUpdatedBadge.textContent = 'Updated Dec 2, 2026';
+    }
+  }
+
   // Init
   window.addEventListener('resize', function () {
     resizeCanvasAndStage();
     drawCurrentFrame();
   });
 
+  updateLastModifiedBadge();
   resizeCanvasAndStage();
   syncControlsFromConfig();
   recompileTimeline();
